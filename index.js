@@ -57,10 +57,10 @@ async function sendTg(chatId, text, parseMode = null) {
     return;
   }
 
-  const url = `[https://api.telegram.org/bot$](https://api.telegram.org/bot$){TELEGRAM_TOKEN}/sendMessage`;
+  const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`;
   const payload = {
     chat_id: chatId,
-    text,
+    text: String(text),
   };
   if (parseMode) {
     payload.parse_mode = parseMode;
@@ -74,14 +74,20 @@ async function sendTg(chatId, text, parseMode = null) {
     });
     const data = await res.json();
 
-    // Якщо Telegram не зміг розпарсити Markdown — повторюємо як звичайний текст
     if (!data.ok && parseMode) {
-      console.warn("Markdown parse failed, retrying plain text:", data.description);
-      await fetch(url, {
+      console.warn(
+        "Markdown parse failed, retrying plain text:",
+        data.description
+      );
+      const retryRes = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: chatId, text }),
+        body: JSON.stringify({ chat_id: chatId, text: String(text) }),
       });
+      const retryData = await retryRes.json();
+      if (!retryData.ok) {
+        console.error("Telegram plain text retry failed:", retryData);
+      }
     } else if (!data.ok) {
       console.error("Telegram sendMessage error:", data);
     }
@@ -91,15 +97,17 @@ async function sendTg(chatId, text, parseMode = null) {
 }
 
 async function downloadTelegramPhotoAsBase64(fileId) {
-  const infoRes = await fetch(
-    `[https://api.telegram.org/bot$](https://api.telegram.org/bot$){TELEGRAM_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`
-  );
+  const infoUrl = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/getFile?file_id=${encodeURIComponent(
+    fileId
+  )}`;
+  const infoRes = await fetch(infoUrl);
   const info = await infoRes.json();
+
   if (!info.ok || !info.result?.file_path) {
     throw new Error("Не вдалося отримати файл фото з Telegram");
   }
 
-  const fileUrl = `[https://api.telegram.org/file/bot$](https://api.telegram.org/file/bot$){TELEGRAM_TOKEN}/${info.result.file_path}`;
+  const fileUrl = `https://api.telegram.org/file/bot${TELEGRAM_TOKEN}/${info.result.file_path}`;
   const imgRes = await fetch(fileUrl);
   if (!imgRes.ok) {
     throw new Error(`Помилка завантаження фото: ${imgRes.status}`);
@@ -136,21 +144,23 @@ async function analyzeMonsterWithGemini({ text = "", photo = null }) {
     throw new Error("Відсутній GEMINI_API_KEY");
   }
 
-  const prompt = `
-Ти експерт з колекціонування банок Monster Energy.
-Проаналізуй запит користувача (опис/назву смаку та/або фото банки) і поверни ВИКЛЮЧНО чистий JSON без зайвого тексту та без markdown-блоків:
-{
-  "is_monster": true,
-  "flavor": "точна назва смаку Monster Energy",
-  "country": "країна походження або Невідомо",
-  "year": "орієнтовний рік або Невідомо",
-  "price": 120,
-  "rarity": "Звичайна / Рідкісна / Імпорт",
-  "notes": "короткий коментар українською (1 речення)"
-}
-Ціну вказуй орієнтовно в гривнях (UAH) числом для колекційного/ринкового стану в Україні. Якщо це не Monster Energy — постав "is_monster": false.
-${text ? `Текст від користувача: ${text}` : "Користувач надіслав фото банки без тексту."}
-`.trim();
+  const prompt = [
+    "Ти експерт з колекціонування банок Monster Energy.",
+    "Проаналізуй запит користувача (опис/назву смаку та/або фото банки) і поверни ВИКЛЮЧНО чистий JSON без зайвого тексту та без markdown-блоків:",
+    "{",
+    '  "is_monster": true,',
+    '  "flavor": "точна назва смаку Monster Energy",',
+    '  "country": "країна походження або Невідомо",',
+    '  "year": "орієнтовний рік або Невідомо",',
+    '  "price": 120,',
+    '  "rarity": "Звичайна / Рідкісна / Імпорт",',
+    '  "notes": "короткий коментар українською (1 речення)"',
+    "}",
+    'Ціну вказуй орієнтовно в гривнях (UAH) числом для колекційного/ринкового стану в Україні. Якщо це не Monster Energy — постав "is_monster": false.',
+    text
+      ? `Текст від користувача: ${text}`
+      : "Користувач надіслав фото банки без тексту.",
+  ].join("\n");
 
   const parts = [{ text: prompt }];
   if (photo) {
@@ -162,7 +172,7 @@ ${text ? `Текст від користувача: ${text}` : "Користув
     });
   }
 
-  const endpoint = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     GEMINI_MODEL
   )}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
 
@@ -198,7 +208,6 @@ app.get("/", (req, res) => {
 });
 
 app.post("/webhook", async (req, res) => {
-  // Відповідаємо Telegram одразу, щоб уникнути ретраїв
   res.status(200).send("ok");
 
   try {
@@ -241,11 +250,15 @@ app.post("/webhook", async (req, res) => {
     if (text === "/start") {
       await sendTg(
         chatId,
-        "Привіт! Я *Monster Archive Bot* 🥫\n\n" +
-          "Надішли мені **фото банки Monster Energy** або **назву смаку текстом** (наприклад, `Ultra Peachy Keen`), і я визначу смак, країну, орієнтовну ціну та додам банку в твою колекцію.\n\n" +
-          "Команди:\n" +
-          "/collection — твоя колекція та загальна вартість\n" +
+        [
+          "Привіт! Я *Monster Archive Bot* 🥫",
+          "",
+          "Надішли мені *фото банки Monster Energy* або *назву смаку текстом* (наприклад, `Ultra Peachy Keen`), і я визначу смак, країну, орієнтовну ціну та додам банку в твою колекцію.",
+          "",
+          "Команди:",
+          "/collection — твоя колекція та загальна вартість",
           "/top — топ колекціонерів",
+        ].join("\n"),
         "Markdown"
       );
       return;
@@ -266,7 +279,9 @@ app.post("/webhook", async (req, res) => {
         .slice(-15)
         .map(
           (item, idx) =>
-            `${idx + 1}. ${item.flavor} (${item.country || "—"}) — ~${item.price || 0} грн`
+            `${idx + 1}. ${escapeMd(item.flavor)} (${escapeMd(
+              item.country || "—"
+            )}) — ~${Number(item.price) || 0} грн`
         )
         .join("\n");
 
@@ -332,16 +347,18 @@ app.post("/webhook", async (req, res) => {
     if (ai.is_monster === false) {
       await sendTg(
         chatId,
-        `Схоже, це не Monster Energy 🤔 ${ai.notes || "Спробуй інше фото або назву смаку."}`
+        `Схоже, це не Monster Energy 🤔 ${
+          ai.notes || "Спробуй інше фото або назву смаку."
+        }`
       );
       return;
     }
 
-    const flavor = (ai.flavor || text || "Невідомий смак").trim();
-    const country = (ai.country || "Невідомо").trim();
-    const year = (ai.year || "Невідомо").trim();
+    const flavor = String(ai.flavor || text || "Невідомий смак").trim();
+    const country = String(ai.country || "Невідомо").trim();
+    const year = String(ai.year || "Невідомо").trim();
     const price = Number(ai.price) || 0;
-    const rarity = (ai.rarity || "Звичайна").trim();
+    const rarity = String(ai.rarity || "Звичайна").trim();
 
     const entry = {
       flavor,
@@ -359,12 +376,14 @@ app.post("/webhook", async (req, res) => {
 
     await sendTg(
       chatId,
-      `🎉 Додано!\n` +
-        `🥫 *${escapeMd(flavor)}*\n` +
-        `🌍 *${escapeMd(country)}* (${escapeMd(year)})\n` +
-        `💎 Рідкісність: ${escapeMd(rarity)}\n` +
-        `💰 Орієнтовна ціна: ~${price} грн\n` +
+      [
+        "🎉 Додано!",
+        `🥫 *${escapeMd(flavor)}*`,
+        `🌍 *${escapeMd(country)}* (${escapeMd(year)})`,
+        `💎 Рідкісність: ${escapeMd(rarity)}`,
+        `💰 Орієнтовна ціна: ~${price} грн`,
         `📦 Усього в колекції: ${db.collections[uid].length} шт. (~${total} грн)`,
+      ].join("\n"),
       "Markdown"
     );
   } catch (err) {
